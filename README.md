@@ -54,7 +54,7 @@ OPPO · 一加（OnePlus）· realme —— 圈内合称「欧加真」。
 
 ## 下载与运行
 
-前往 [Releases](https://github.com/yetier55/ColorOS_Flash_Tool/releases/latest) 下载 `欧加真刷机工具-GUI-v4.exe`，双击运行。
+前往 [Releases](https://github.com/yetier55/ColorOS_Flash_Tool/releases/latest) 下载 `ColorOS_Flash_Tool_v4.0.0.exe`（即欧加真刷机工具 V4），双击运行。
 
 - **系统要求**：Windows 10 / 11 x64（系统自带的 .NET Framework 4.x 即可，无需额外安装）
 - **无需安装**：单个 EXE，可放在任意目录，包括含中文和空格的路径
