@@ -1,0 +1,20 @@
+# 构建产物（发布版只放在 GitHub Releases）
+/欧加真刷机工具-GUI-v4.exe
+/欧加真刷机工具-GUI-v4 - 副本.exe
+/out/
+/dist/
+
+# 本地工具与草稿
+/.dsh/
+/.capture.ps1
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 临时文件
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
