@@ -21,6 +21,10 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyVersion(FlashDesktop.ReleaseVersion)]
+[assembly: System.Reflection.AssemblyFileVersion(FlashDesktop.ReleaseVersion + ".0")]
+[assembly: System.Reflection.AssemblyInformationalVersion(FlashDesktop.ReleaseVersion)]
+
 internal sealed class FlashDesktop : Window
 {
     private static readonly Brush Canvas = MakeLinearGradient(0xF1F5FB, 0xE7EEF8, true);
@@ -47,6 +51,7 @@ internal sealed class FlashDesktop : Window
     private static readonly Brush White = Brushes.White;
     private static readonly ResourceDictionary Theme = LoadTheme();
 
+    internal const string ReleaseVersion = "4.2.0";
     private const int LogLimit = 160000;
     private const int RebootFollowSeconds = 60;
 
@@ -197,7 +202,7 @@ internal sealed class FlashDesktop : Window
             Background = BlueTint, BorderBrush = BlueBorder, BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(999), Padding = new Thickness(7, 1, 7, 1),
             Margin = new Thickness(8, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center,
-            Child = Text("V4", 11, BlueDark)
+            Child = Text("V" + ReleaseVersion, 11, BlueDark)
         };
         ((TextBlock)versionPill.Child).FontWeight = FontWeights.SemiBold;
         titleLine.Children.Add(versionPill);
@@ -730,7 +735,7 @@ internal sealed class FlashDesktop : Window
             TextWrapping = TextWrapping.Wrap,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            FontFamily = new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI"),
+            FontFamily = new FontFamily("Consolas, Microsoft YaHei UI"),
             FontSize = 12,
             Padding = new Thickness(9, 5, 9, 5),
             VerticalContentAlignment = VerticalAlignment.Top
