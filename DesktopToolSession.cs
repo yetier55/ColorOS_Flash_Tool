@@ -10,6 +10,9 @@ using System.Threading;
 internal sealed class DesktopToolSession : IDisposable
 {
     private const string FolderPrefix = "OugaFlashDesktop-";
+    // 用一字节对应一字符的编码先分行，避免替换字符毁掉 payload 管道里的原始字节。
+    private static readonly Encoding PayloadBytes = Encoding.GetEncoding(28591);
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
     private readonly object gate = new object();
     private string directory;
     private bool disposed;
@@ -67,15 +70,18 @@ internal sealed class DesktopToolSession : IDisposable
                 using (Process process = new Process { StartInfo = ToolStartInfo(tool, args) })
                 {
                     var output = new StringBuilder();
+                    Encoding payloadLegacy = null;
                     DataReceivedEventHandler capture = delegate(object sender, DataReceivedEventArgs e)
                     {
                         if (e.Data == null) return;
+                        string line = e.Data;
                         lock (output)
                         {
+                            if (tool == "payload") line = DecodePayloadLine(line, ref payloadLegacy);
                             if (output.Length > 64000) output.Remove(0, output.Length - 32000);
-                            output.AppendLine(e.Data);
+                            output.AppendLine(line);
                         }
-                        if (log != null) log(e.Data);
+                        if (log != null) log(line);
                     };
                     process.OutputDataReceived += capture;
                     process.ErrorDataReceived += capture;
@@ -101,6 +107,30 @@ internal sealed class DesktopToolSession : IDisposable
         }
     }
 
+    [DllImport("kernel32.dll")]
+    private static extern uint GetOEMCP();
+
+    private static string DecodePayloadLine(string line, ref Encoding legacy)
+    {
+        if (line.All(c => c < 128)) return line;
+        byte[] bytes = PayloadBytes.GetBytes(line);
+        if (legacy != null) return legacy.GetString(bytes);
+        try { return StrictUtf8.GetString(bytes); }
+        catch (DecoderFallbackException)
+        {
+            // 解包器跟随自己的 Windows 控制台代码页，不一定与 GUI 或父终端相同。
+            Encoding gbk = Encoding.GetEncoding(936);
+            string text = gbk.GetString(bytes);
+            if (text.EndsWith(" 个分区", StringComparison.Ordinal) || text.StartsWith("提取", StringComparison.Ordinal) || text.StartsWith("错误:", StringComparison.Ordinal))
+            {
+                legacy = gbk;
+                return text;
+            }
+            legacy = Encoding.GetEncoding((int)GetOEMCP());
+            return legacy.GetString(bytes);
+        }
+    }
+
     private ProcessStartInfo ToolStartInfo(string tool, string[] args)
     {
         var info = new ProcessStartInfo(Path.Combine(directory, tool + ".exe"), string.Join(" ", args.Select(Quote)));
@@ -110,8 +140,9 @@ internal sealed class DesktopToolSession : IDisposable
         info.RedirectStandardInput = true;
         info.RedirectStandardOutput = true;
         info.RedirectStandardError = true;
-        info.StandardOutputEncoding = Encoding.UTF8;
-        info.StandardErrorEncoding = Encoding.UTF8;
+        Encoding pipeEncoding = tool == "payload" ? PayloadBytes : Encoding.UTF8;
+        info.StandardOutputEncoding = pipeEncoding;
+        info.StandardErrorEncoding = pipeEncoding;
         info.EnvironmentVariables["TEMP"] = directory;
         info.EnvironmentVariables["TMP"] = directory;
         info.EnvironmentVariables.Remove("ANDROID_SERIAL");

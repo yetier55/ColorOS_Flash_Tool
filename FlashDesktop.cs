@@ -51,7 +51,7 @@ internal sealed class FlashDesktop : Window
     private static readonly Brush White = Brushes.White;
     private static readonly ResourceDictionary Theme = LoadTheme();
 
-    internal const string ReleaseVersion = "4.2.0";
+    internal const string ReleaseVersion = "4.3.0";
     private const int LogLimit = 160000;
     private const int RebootFollowSeconds = 60;
 
@@ -2423,7 +2423,7 @@ internal sealed class FlashDesktop : Window
     </Style>
 
     <DataTemplate x:Key='PartitionCellTemplate'>
-        <TextBlock Text='{Binding Partition}' FontFamily='Cascadia Mono, Consolas, Segoe UI' FontWeight='SemiBold' Foreground='#0F172A' Margin='4,0' VerticalAlignment='Center'/>
+        <TextBlock Text='{Binding Partition}' FontFamily='Consolas, Microsoft YaHei UI' FontWeight='SemiBold' Foreground='#0F172A' Margin='4,0' VerticalAlignment='Center'/>
     </DataTemplate>
 
     <DataTemplate x:Key='GroupBadgeCellTemplate'>

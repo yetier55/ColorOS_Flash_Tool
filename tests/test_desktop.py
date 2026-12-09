@@ -136,6 +136,39 @@ internal static class DesktopTest
         FailWith(() => ops.Unpack(payload, empty, null), "解包（输出目录可能含有不完整文件）失败");
     }
 
+    private static void PayloadLog(string root, string tool)
+    {
+        // 单分区 OTA：一个带 SHA-256 的 REPLACE_BZ 操作，解出 4096 个 A。
+        string input = Path.Combine(root, "更新 测试.bin");
+        File.WriteAllBytes(input, Convert.FromBase64String(
+            "Q3JBVQAAAAAAAAACAAAAAAAAAGIAAAAAGIAgal0KBGJvb3Q6JQiAIBIgaJbZ6j9zpENPWDK8ZXFOfQZv" +
+            "F3Nz82803Ipvc12qQbFCLggBEAAYLjIECAAQAUIgAK6r7pOvrdw6VmXJeqputG8XaarJ5HIW15Th" +
+            "bbff7AtCWmg5MUFZJlNZzRYWLQAACkQAgAQgAAAIIAAwzAVTamIKA8XckU4UJDNFhYtA"));
+        string output = Directory.CreateDirectory(Path.Combine(root, "镜像 输出")).FullName;
+        var logs = new List<string>();
+        Action<string> capture = line => { lock (logs) logs.Add(line); };
+        BundledTools.PayloadForTest = tool;
+        using (var session = new DesktopToolSession())
+        {
+            new FlashOperations(session.Run).Unpack(input, output, capture);
+            byte[] image = File.ReadAllBytes(Path.Combine(output, "boot.img"));
+            Need(image.Length == 4096 && image.All(b => b == (byte)'A'), "测试镜像内容不符");
+            Need(logs.Contains("1 个分区") && logs.Any(line => line.StartsWith("提取分区: boot -> " + output, StringComparison.Ordinal)),
+                "解包器的分区或输出路径乱码：" + string.Join("\n", logs));
+            string missing = Path.Combine(root, "缺失 文件.bin");
+            ToolResult error = session.Run("payload", new[] { "-p", "a", "-o", output, missing }, 5000, capture);
+            Need(error.Output.Contains("错误:") && error.Output.Contains(missing) && logs.Any(line => line.Contains("错误:") && line.Contains(missing)),
+                "解包器的错误输出或路径乱码：" + error.Output);
+        }
+        // 用测试进程替代工具发出确定的 UTF-8 双流，不改变系统或父控制台代码页。
+        BundledTools.PayloadForTest = Assembly.GetExecutingAssembly().Location;
+        using (var session = new DesktopToolSession())
+        {
+            ToolResult utf8 = session.Run("payload", new[] { "emit-utf8" }, 5000, null);
+            Need(utf8.Code == 0 && utf8.Output.Contains("提取分区: 中文🙂") && utf8.Output.Contains("错误: 路径🙂"), "UTF-8 输出退化：" + utf8.Output);
+        }
+    }
+
     private static void Flash(string directory, bool wipe)
     {
         MakeImages(directory);
@@ -375,6 +408,28 @@ internal static class DesktopTest
         }));
     }
 
+    private static void PreflightUi(string directory)
+    {
+        MakeImages(directory);
+        var fake = new Fake { Adb = "", Fastboot = "" };
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        var window = new FlashDesktop(fake.Operations()) { ShowActivated = false, ShowInTaskbar = false };
+        window.Loaded += delegate { UiField<DispatcherTimer>(window, "deviceTimer").Stop(); };
+        try
+        {
+            window.Show();
+            WaitUi(() => UiField<Button>(window, "detectConnection").IsEnabled, "初始探测未完成");
+            UiField<TextBox>(window, "folderPath").Text = directory;
+            ClickUi(UiField<Button>(window, "preflightButton"));
+            var list = UiField<ListView>(window, "planList");
+            WaitUi(() => list.IsVisible && list.Items.Count == All.Length, "预检后未显示完整清单");
+            // 绑定成功不等于行已渲染；原闪退发生在布局阶段的字体选择。
+            window.UpdateLayout();
+            Need(window.IsVisible && list.ItemContainerGenerator.ContainerFromIndex(0) != null, "预检清单行未渲染");
+        }
+        finally { window.Close(); app.Shutdown(); }
+    }
+
     private static void ConfirmReboot(FlashDesktop window, Button button, bool accept)
     {
         window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(delegate
@@ -498,7 +553,10 @@ internal static class DesktopTest
             switch (args[0])
             {
                 case "plan": Plan(args[1]); break;
+                case "preflight-ui": PreflightUi(args[1]); break;
                 case "payload": Payload(args[1]); break;
+                case "payload-log": PayloadLog(args[1], args[2]); break;
+                case "emit-utf8": Console.WriteLine("提取分区: 中文🙂"); Console.Error.WriteLine("错误: 路径🙂"); break;
                 case "keep": Flash(args[1], false); break;
                 case "wipe": Flash(args[1], true); break;
                 case "failure": Failure(args[1]); break;
@@ -519,7 +577,12 @@ internal static class DesktopTest
 }
 internal static class BundledTools
 {
-    internal static void ExtractTemporary(string dir) { throw new Exception("模拟测试不得释放真实设备工具"); }
+    internal static string PayloadForTest;
+    internal static void ExtractTemporary(string dir)
+    {
+        if (PayloadForTest == null) throw new Exception("模拟测试不得释放真实设备工具");
+        File.Copy(PayloadForTest, Path.Combine(dir, "payload.exe")); // 只允许解包器，目录内没有设备工具。
+    }
 }
 '''
 
@@ -540,16 +603,22 @@ class DesktopTests(unittest.TestCase):
                         ROOT / 'FlashOperations.cs', ROOT / 'DesktopToolSession.cs', ROOT / 'FlashDesktop.cs'],
                        cwd=cls.build, check=True, timeout=30)
 
-    def exercise(self, case):
+    def exercise(self, case, *args):
         with tempfile.TemporaryDirectory(prefix='测试 镜像 ', dir=self.build) as folder:
-            result = subprocess.run([self.harness, case, folder], cwd=self.build, capture_output=True, timeout=15)
+            result = subprocess.run([self.harness, case, folder, *args], cwd=self.build, capture_output=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
 
     def test_image_plan(self):
         self.exercise('plan')
 
+    def test_preflight_renders_plan_rows(self):
+        self.exercise('preflight-ui')
+
     def test_payload_and_preflight(self):
         self.exercise('payload')
+
+    def test_payload_log_keeps_chinese_text_and_paths(self):
+        self.exercise('payload-log', ROOT / 'tool' / 'payload.exe')
 
     def test_keep_sequence(self):
         self.exercise('keep')

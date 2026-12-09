@@ -54,7 +54,7 @@ OPPO · 一加（OnePlus）· realme —— 圈内合称「欧加真」。
 
 ## 下载与运行
 
-前往 [Releases](https://github.com/yetier55/ColorOS_Flash_Tool/releases/latest) 下载 `ColorOS_Flash_Tool_v4.2.0.exe`（欧加真刷机工具 V4.2.0），双击运行。
+从 [v4.3.0 发布页](https://github.com/yetier55/ColorOS_Flash_Tool/releases/tag/v4.3.0) 下载 `ColorOS_Flash_Tool_v4.3.0.exe`，双击运行。
 
 - **系统要求**：Windows 10 / 11 x64（系统自带的 .NET Framework 4.x 即可，无需额外安装）
 - **无需安装**：单个 EXE，可放在任意目录，包括含中文和空格的路径
@@ -85,6 +85,8 @@ OPPO · 一加（OnePlus）· realme —— 圈内合称「欧加真」。
 ### 解包
 
 左栏选「解包」：指定 `payload.bin` 和一个空文件夹，点「开始解包」。工具会带上镜像校验提取全部分区，结束后不触碰手机。输出目录必须为空，避免覆盖已有文件。
+
+> 如果日志出现「镜像哈希校验失败」，即使界面显示「已完成」，也不要刷入这个目录的镜像。解包器可能只写出了部分分区；请核对固件来源和完整性，再用新的空目录解包。
 
 ### 单镜像刷入
 
