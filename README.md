@@ -120,6 +120,20 @@ python -B tests/test_desktop.py --exe "$candidate"
 
 构建脚本会：编译 WPF 源码 → 计算 `tool/` 下 5 个内置工具的 SHA-256 → 重写 `BundledTools.g.cs` → 把工具作为资源嵌入 → 输出单个 EXE。`BundledTools.g.cs` 是生成文件，不要手改。
 
+### 自动发布（GitHub Actions）
+
+[发布工作流](.github/workflows/release.yml) 在推送形如 `v5.0.0` 的标签时自动执行，运行环境为 `windows-latest`：
+
+1. 校验标签与 `FlashDesktop.ReleaseVersion` 完全一致，不一致直接失败
+2. 构建 `ColorOS_Flash_Tool_v<版本>.exe`
+3. 运行完整 Windows GUI 回归
+4. 生成 `SHA256SUMS.txt`
+5. 用仓库自带的 `GITHUB_TOKEN` 创建 GitHub Release 并上传 EXE 与校验文件
+
+发布新版本：先更新 `FlashDesktop.ReleaseVersion`、CHANGELOG 中对应版本的条目和 README，提交并推送 `main`，再创建并推送对应的 `v<版本>` 标签。前面的校验、构建或回归失败时不会创建 Release。也可以在 Actions 页面手动运行该工作流：只构建并运行回归，不创建 Release，适合验证流程。
+
+> 已发布的 v5.0.0 是在启用该工作流之前本地构建上传的，附件保持不变；后续新标签由 GitHub Actions 直接构建并发布，不再手动上传发布附件。
+
 ## 目录结构
 
 ```

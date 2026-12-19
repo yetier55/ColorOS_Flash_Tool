@@ -1,0 +1,114 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: 构建、回归并发布
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v7
+
+      - name: 安装 Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: 校验标签与程序版本
+        id: meta
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = python -B -c "import build_single_exe as b; print(b.RELEASE_VERSION)"
+          if ($LASTEXITCODE -ne 0 -or -not $version) { throw '无法从 build_single_exe 读取 RELEASE_VERSION' }
+          $version = $version.Trim()
+          $exe = python -B -c "import build_single_exe as b; print(b.GUI_NAME)"
+          if ($LASTEXITCODE -ne 0 -or -not $exe) { throw '无法从 build_single_exe 读取 GUI_NAME' }
+          $exe = $exe.Trim()
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $expectedTag = "v$version"
+            if ($env:GITHUB_REF_NAME -ne $expectedTag) {
+              throw "标签 $env:GITHUB_REF_NAME 与 FlashDesktop.ReleaseVersion $version 不一致，应为 $expectedTag"
+            }
+            Write-Host "发布标签校验通过：$expectedTag"
+          } else {
+            Write-Host "手动触发：只构建并运行回归，不创建 Release（当前版本 $version）"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "exe=$exe" >> $env:GITHUB_OUTPUT
+
+      - name: 构建单文件 EXE
+        shell: pwsh
+        env:
+          RELEASE_EXE: ${{ steps.meta.outputs.exe }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -B build_single_exe.py
+          if ($LASTEXITCODE -ne 0) { throw '构建失败' }
+          if (-not (Test-Path -LiteralPath $env:RELEASE_EXE -PathType Leaf)) { throw "未生成预期文件：$env:RELEASE_EXE" }
+          $vi = (Get-Item -LiteralPath $env:RELEASE_EXE).VersionInfo
+          Write-Host "产品版本=$($vi.ProductVersion)；文件版本=$($vi.FileVersion)"
+
+      - name: 运行 Windows GUI 回归
+        shell: pwsh
+        run: |
+          python -B tests/test_desktop.py
+          if ($LASTEXITCODE -ne 0) { throw 'Windows GUI 回归失败' }
+
+      - name: 生成 SHA256SUMS.txt
+        shell: pwsh
+        env:
+          RELEASE_EXE: ${{ steps.meta.outputs.exe }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $hash = (Get-FileHash -LiteralPath $env:RELEASE_EXE -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path (Get-Location) 'SHA256SUMS.txt'), "$hash  $($env:RELEASE_EXE)`n", [Text.Encoding]::ASCII)
+          Write-Host "$hash  $($env:RELEASE_EXE)"
+
+      - name: 生成 Release 说明
+        if: github.event_name == 'push'
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lines = [IO.File]::ReadAllLines((Join-Path (Get-Location) 'CHANGELOG.md'), [Text.Encoding]::UTF8)
+          $pattern = '^## v' + [regex]::Escape($env:RELEASE_VERSION) + '\s'
+          $start = -1
+          for ($i = 0; $i -lt $lines.Length; $i++) {
+            if ($lines[$i] -match $pattern) { $start = $i; break }
+          }
+          if ($start -lt 0) { throw "CHANGELOG.md 缺少 v$($env:RELEASE_VERSION) 条目" }
+          $body = [Collections.Generic.List[string]]::new()
+          for ($i = $start + 1; $i -lt $lines.Length; $i++) {
+            if ($lines[$i] -match '^## ') { break }
+            $body.Add($lines[$i])
+          }
+          $text = ($body -join "`n").Trim()
+          if (-not $text) { throw 'Release 说明为空' }
+          $text = $text + "`n`n验证：本次 EXE 由 GitHub Actions 在 windows-latest 上构建并通过完整 GUI 回归后发布。下载 EXE 后，可用同页的 ``SHA256SUMS.txt`` 核对。`n"
+          [IO.File]::WriteAllText((Join-Path (Get-Location) 'RELEASE_NOTES.md'), $text, [Text.UTF8Encoding]::new($false))
+          Write-Host $text
+
+      - name: 发布 GitHub Release
+        if: github.event_name == 'push'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_EXE: ${{ steps.meta.outputs.exe }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json tagName 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { throw "Release $($env:RELEASE_TAG) 已存在；自动发布只处理新标签，不覆盖旧附件" }
+          gh release create $env:RELEASE_TAG $env:RELEASE_EXE SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --verify-tag --title "欧加真刷机工具 $($env:RELEASE_TAG)" --notes-file RELEASE_NOTES.md
+          if ($LASTEXITCODE -ne 0) { throw '创建 GitHub Release 失败' }

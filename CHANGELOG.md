@@ -2,6 +2,11 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## 未发布
+
+- 发布流程改用 GitHub Actions：推送新的 `v<版本>` 标签后，由 `windows-latest` 运行器校验标签与 `ReleaseVersion`、构建 EXE、运行完整 Windows GUI 回归、生成 `SHA256SUMS.txt` 并创建 GitHub Release；也支持手动触发只构建和测试，不创建 Release。
+- 已发布的 v5.0.0 保留原先本地构建上传的附件；后续新标签由 GitHub Actions 直接构建并发布。
+
 ## v5.0.0 — 2026-12-19
 
 - 整包刷入页新增「刷写模式」二选一：默认「标准（现有流程）」保持原有顺序；选择「全部在 fastbootd」时，在 Bootloader Fastboot 只发出进入 fastbootd 的 `reboot fastboot`，进入后设置活动槽、刷入全部镜像、清除数据与重启都在 fastbootd 执行。确认弹窗与日志标明模式，切换模式无需重新预检。
