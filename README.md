@@ -109,12 +109,14 @@ OPPO · 一加（OnePlus）· realme —— 圈内合称「欧加真」。
 
 ```powershell
 # 构建到一个尚不存在的路径（脚本会拒绝覆盖已有文件）
-$candidate = Join-Path ([IO.Path]::GetTempPath()) ("ouga-v4-" + [guid]::NewGuid().ToString('N') + '.exe')
+$candidate = Join-Path ([IO.Path]::GetTempPath()) ("ouga-v5-" + [guid]::NewGuid().ToString('N') + '.exe')
 python -B build_single_exe.py --output "$candidate"
 
 # GUI 回归（模拟命令与交互、中文空格路径、--check-bundle、临时目录清理）
 python -B tests/test_desktop.py --exe "$candidate"
 ```
+
+不指定 `--output` 时，默认在仓库根输出 `ColorOS_Flash_Tool_v<版本>.exe`（版本从 `FlashDesktop.ReleaseVersion` 读取，当前为 `ColorOS_Flash_Tool_v5.0.0.exe`），与 GitHub Release 附件同名；输出已存在时脚本会拒绝覆盖。
 
 构建脚本会：编译 WPF 源码 → 计算 `tool/` 下 5 个内置工具的 SHA-256 → 重写 `BundledTools.g.cs` → 把工具作为资源嵌入 → 输出单个 EXE。`BundledTools.g.cs` 是生成文件，不要手改。
 

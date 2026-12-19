@@ -1,6 +1,5 @@
 # 构建产物（发布版只放在 GitHub Releases）
-/欧加真刷机工具-GUI-v4.exe
-/欧加真刷机工具-GUI-v4 - 副本.exe
+/ColorOS_Flash_Tool_v*.exe
 /out/
 /dist/
 

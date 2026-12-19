@@ -3,12 +3,24 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent
-GUI_NAME = '欧加真刷机工具-GUI-v4.exe'
+
+
+def read_release_version():
+    source = (ROOT / 'FlashDesktop.cs').read_text(encoding='utf-8')
+    match = re.search(r'internal\s+const\s+string\s+ReleaseVersion\s*=\s*"([^"]+)"\s*;', source)
+    if not match or not re.fullmatch(r'\d+\.\d+\.\d+', match.group(1)):
+        sys.exit('无法从 FlashDesktop.cs 读取有效的 ReleaseVersion')
+    return match.group(1)
+
+
+RELEASE_VERSION = read_release_version()
+GUI_NAME = f'ColorOS_Flash_Tool_v{RELEASE_VERSION}.exe'
 
 
 def find_csc():
@@ -43,7 +55,7 @@ def wpf_csc_args():
 
 
 def main():
-    parser = argparse.ArgumentParser(description='构建欧加真刷机工具 V4 图形版单 EXE')
+    parser = argparse.ArgumentParser(description=f'构建欧加真刷机工具 V{RELEASE_VERSION} 图形版单 EXE')
     parser.add_argument('--output', type=Path, default=ROOT / GUI_NAME,
                         help='输出 EXE 路径（必须尚不存在）')
     output = parser.parse_args().output.resolve()
