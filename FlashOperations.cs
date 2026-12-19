@@ -215,6 +215,13 @@ internal sealed class FlashOperations
 
     internal void Flash(DeviceStatus target, FlashPlan plan, bool wipe, Action<string> log)
     {
+        Flash(target, plan, wipe, false, log);
+    }
+
+    // allInFastbootd 为 true 时只在 Bootloader Fastboot 发出进入 fastbootd 的命令；
+    // 进入 fastbootd 后再设置活动槽、刷入全部镜像、清除数据并重启。
+    internal void Flash(DeviceStatus target, FlashPlan plan, bool wipe, bool allInFastbootd, Action<string> log)
+    {
         if (target == null || target.Mode != ConnectionMode.Fastboot)
             throw new InvalidOperationException("开始刷入前，目标手机必须处于 bootloader Fastboot 模式。");
         if (plan == null) throw new InvalidOperationException("请先生成本次镜像清单。");
@@ -222,14 +229,23 @@ internal sealed class FlashOperations
         RequireTarget(target);
 
         var dynamic = plan.Images.Where(image => image.Group == RequiredGroup || image.Group == OptionalGroup).ToArray();
-        Report(log, "开始" + (wipe ? "清除数据刷入" : "保留数据刷入") + "，目标：" + target.Serial);
-        Execute(target, "设置活动槽", WriteTimeout, log, "--set-active=a");
-        foreach (FlashImage image in plan.Images.Where(image => image.Group == SpecialGroup)) FlashPart(target, image, log);
+        Report(log, "开始" + (wipe ? "清除数据刷入" : "保留数据刷入") + "，目标：" + target.Serial +
+            (allInFastbootd ? "，模式：全部在 fastbootd 执行" : "，模式：标准（引导阶段在 Bootloader Fastboot）"));
+        if (!allInFastbootd)
+        {
+            Execute(target, "设置活动槽", WriteTimeout, log, "--set-active=a");
+            foreach (FlashImage image in plan.Images.Where(image => image.Group == SpecialGroup)) FlashPart(target, image, log);
+        }
 
         Execute(target, "切换 fastbootd", RebootTimeout, log, "reboot", "fastboot");
         Report(log, "正在等待原目标进入 fastbootd：" + target.Serial);
         if (!WaitForFastbootd(target)) throw new InvalidOperationException("等待原目标进入 fastbootd 超时。已停止后续步骤，请检查手机、数据线和驱动。");
         Report(log, "原目标已进入 fastbootd：" + target.Serial);
+        if (allInFastbootd)
+        {
+            Execute(target, "设置活动槽", WriteTimeout, log, "--set-active=a");
+            foreach (FlashImage image in plan.Images.Where(image => image.Group == SpecialGroup)) FlashPart(target, image, log);
+        }
         foreach (FlashImage image in plan.Images.Where(image => image.Group == OtherGroup)) FlashPart(target, image, log);
 
         VerifyImages(dynamic);
@@ -266,8 +282,8 @@ internal sealed class FlashOperations
 
     internal void FlashCustomImage(DeviceStatus target, string partition, string imagePath, Action<string> log)
     {
-        if (target == null || target.Mode != ConnectionMode.Fastboot)
-            throw new InvalidOperationException("刷入自定义镜像需要 bootloader Fastboot 模式。");
+        if (target == null || (target.Mode != ConnectionMode.Fastboot && target.Mode != ConnectionMode.Fastbootd))
+            throw new InvalidOperationException("刷入自定义镜像需要 Bootloader Fastboot 或 fastbootd 模式。");
         FlashImage image = ReadCustomImage(partition, imagePath);
         RequireTarget(target);
         FlashPart(target, image, log);

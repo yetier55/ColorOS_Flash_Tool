@@ -46,6 +46,7 @@ internal static class DesktopTest
         internal Action<string> During = delegate { };
         internal string Fail = "";
         internal bool Rebooted;
+        internal bool Userspace;
         internal bool ProduceImages = true;
 
         internal ToolResult Run(string tool, string[] args, int timeout, Action<string> log)
@@ -58,7 +59,7 @@ internal static class DesktopTest
             if (key == "adb devices") return Result(0, Adb);
             if (key == "fastboot devices") return Result(0, Rebooted ? After : Fastboot);
             if (args.Length == 4 && args[2] == "getvar")
-                return args[1] == "PHONE1" && !Rebooted ? Result(0, "(bootloader) is-userspace: no\r\n") : Result(0, "is-userspace: yes\n");
+                return args[1] == "PHONE1" && !Rebooted && !Userspace ? Result(0, "(bootloader) is-userspace: no\r\n") : Result(0, "is-userspace: yes\n");
             if (key == "fastboot -s PHONE1 reboot fastboot") Rebooted = true;
             if (args.Length == 4 && args[2] == "delete-logical-partition" && args[3].EndsWith("-cow", StringComparison.Ordinal))
                 return Result(1, "FAILED (remote: 'Partition not found')");
@@ -194,6 +195,101 @@ internal static class DesktopTest
         if (wipe) expected.AddRange(new[] { "erase cache", "erase userdata", "erase metadata" });
         expected.Add("reboot");
         Need(actual.SequenceEqual(expected), "刷入顺序、镜像范围或清除数据模式不正确\n" + string.Join("\n", actual));
+    }
+
+    private static void FlashAllFastbootd(string directory)
+    {
+        foreach (bool wipe in new[] { false, true })
+        {
+            string folder = Directory.CreateDirectory(Path.Combine(directory, wipe ? "wipe" : "keep")).FullName;
+            MakeImages(folder);
+            var fake = new Fake();
+            var ops = fake.Operations();
+            FlashPlan plan = ops.ReadImagePlan(folder);
+            ops.Flash(Target, plan, wipe, true, null);
+            const string prefix = "fastboot -s PHONE1 ";
+            string[] selected = fake.Calls.Where(c => c != "fastboot devices").ToArray();
+            Need(selected.All(c => c.StartsWith(prefix, StringComparison.Ordinal)), "全部在 fastbootd 模式没有始终绑定原序列号");
+            string[] actual = selected.Select(c => c.Substring(prefix.Length)).ToArray();
+            Func<string, string> flash = part => "flash " + part + " " + Path.Combine(folder, part + ".img") +
+                (part.StartsWith("vbmeta", StringComparison.Ordinal) ? " --disable-verity --disable-verification" : "");
+            string[] dynamic = Dynamic.Concat(new[] { "my_preload" }).ToArray();
+            var expected = new List<string> { "getvar is-userspace", "reboot fastboot", "getvar is-userspace", "--set-active=a" };
+            expected.AddRange(Special.Select(flash));
+            expected.Add(flash("boot"));
+            expected.AddRange(dynamic.SelectMany(p => new[] { "delete-logical-partition " + p + "_a-cow", "delete-logical-partition " + p + "_b-cow" }));
+            expected.AddRange(dynamic.Select(p => "delete-logical-partition " + p));
+            expected.AddRange(dynamic.Select(flash));
+            expected.Add("--set-active=a");
+            if (wipe) expected.AddRange(new[] { "erase cache", "erase userdata", "erase metadata" });
+            expected.Add("reboot");
+            Need(actual.SequenceEqual(expected), "全部在 fastbootd 模式的命令顺序、分区范围或清除数据不正确\n" + string.Join("\n", actual));
+            int rebootAt = fake.Calls.IndexOf("fastboot -s PHONE1 reboot fastboot");
+            Need(rebootAt > 0 && fake.Calls.Take(rebootAt).All(c => !c.Contains(" flash ") && !c.Contains("--set-active")),
+                "全部在 fastbootd 模式在 Bootloader Fastboot 阶段只能发出进入 fastbootd 的命令");
+        }
+
+        string shared = Directory.CreateDirectory(Path.Combine(directory, "shared")).FullName;
+        MakeImages(shared);
+        var fromFastbootd = new Fake { Userspace = true };
+        FlashPlan sharedPlan = fromFastbootd.Operations().ReadImagePlan(shared);
+        var alreadyFastbootd = new DeviceStatus { Serial = "PHONE1", Mode = ConnectionMode.Fastbootd };
+        FailWith(() => fromFastbootd.Operations().Flash(alreadyFastbootd, sharedPlan, true, true, null), "bootloader Fastboot 模式");
+        Need(fromFastbootd.Calls.Count == 0, "全部在 fastbootd 选项不能直接从 fastbootd 起始，也不应发出命令");
+
+        var failed = new Fake { Fail = "fastboot -s PHONE1 flash modem " + Path.Combine(shared, "modem.img") };
+        FailWith(() => failed.Operations().Flash(Target, sharedPlan, true, true, null), "刷入 modem失败");
+        Need(failed.Calls.Last() == failed.Fail && !failed.Calls.Any(c => c.Contains("delete-logical-partition") || c.EndsWith(" reboot")),
+            "全部在 fastbootd 模式下镜像刷写失败后仍继续执行");
+
+        var timedOut = new Fake { After = "PHONE2 fastboot\n" };
+        FailWith(() => timedOut.Operations().Flash(Target, sharedPlan, true, true, null), "等待原目标进入 fastbootd 超时");
+        Need(!timedOut.Calls.Any(c => c.Contains(" flash ") || c.Contains("--set-active") || c.EndsWith(" reboot")),
+            "未进入 fastbootd 时不得刷写、设活动槽、清数据或重启");
+    }
+
+    private static void FlashModeUi(string directory)
+    {
+        MakeImages(directory);
+        var fake = new Fake { Adb = "", Fastboot = "PHONE1 fastboot\n", After = "PHONE1 fastboot\n" };
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        var window = new FlashDesktop(fake.Operations()) { ShowActivated = false, ShowInTaskbar = false };
+        window.Loaded += delegate { UiField<DispatcherTimer>(window, "deviceTimer").Stop(); };
+        try
+        {
+            window.Show();
+            var detect = UiField<Button>(window, "detectConnection");
+            WaitUi(() => detect.IsEnabled, "初始探测未完成");
+            UiField<TextBox>(window, "folderPath").Text = directory;
+            var list = UiField<ListView>(window, "planList");
+            var standard = UiField<RadioButton>(window, "standardFlashMode");
+            var allFbd = UiField<RadioButton>(window, "allFastbootdFlashMode");
+            var hint = UiField<TextBlock>(window, "flashModeHint");
+            Need(standard.IsChecked == true && allFbd.IsChecked == false && hint.Text.Contains("引导阶段在 Bootloader Fastboot"),
+                "刷写模式默认值不是现有标准流程");
+            ClickUi(UiField<Button>(window, "preflightButton"));
+            WaitUi(() => list.IsVisible && list.Items.Count == All.Length, "预检后未显示完整清单");
+            window.UpdateLayout();
+            var keep = UiField<Button>(window, "keepButton");
+            Need(keep.IsEnabled, "预检完成后刷入按钮不可用");
+            allFbd.IsChecked = true;
+            Need(allFbd.IsChecked == true && standard.IsChecked == false && hint.Text.Contains("先进入 fastbootd") &&
+                list.IsVisible && list.Items.Count == All.Length && keep.IsEnabled,
+                "切换全部在 fastbootd 后提示、预检清单或刷入按钮状态错误");
+
+            ConfirmReboot(window, keep, true);
+            var log = UiField<TextBox>(window, "logBox");
+            WaitUi(() => detect.IsEnabled && log.Text.Contains("刷入流程已完成"), "全部在 fastbootd 模式界面刷入未完成");
+            int rebootAt = fake.Calls.IndexOf("fastboot -s PHONE1 reboot fastboot");
+            int finalRebootAt = fake.Calls.IndexOf("fastboot -s PHONE1 reboot");
+            Need(rebootAt > 0 && fake.Calls.Take(rebootAt).All(c => !c.Contains(" flash ") && !c.Contains("--set-active")),
+                "界面选择全部在 fastbootd 后仍在 Bootloader Fastboot 刷写或设置活动槽");
+            Need(finalRebootAt > rebootAt && fake.Calls.Skip(rebootAt).Any(c => c.Contains(" flash boot ")) &&
+                fake.Calls.Where(c => c.Contains(" flash ")).All(c => fake.Calls.IndexOf(c) > rebootAt),
+                "界面选择全部在 fastbootd 后未在 fastbootd 完成刷写与重启");
+            Need(!fake.Calls.Any(c => c.Contains(" erase ")), "保留数据刷入不应擦除数据");
+        }
+        finally { window.Close(); app.Shutdown(); }
     }
 
     private static void Failure(string directory)
@@ -339,9 +435,26 @@ internal static class DesktopTest
         string empty = Path.Combine(directory, "空镜像.img");
         File.WriteAllBytes(empty, new byte[0]);
         FailWith(() => ops.FlashCustomImage(Target, "boot", empty, null), "缺失或为空");
-        var fastbootd = new DeviceStatus { Serial = "PHONE2", Mode = ConnectionMode.Fastbootd };
-        FailWith(() => ops.FlashCustomImage(fastbootd, "boot", image, null), "需要 bootloader Fastboot");
+        foreach (ConnectionMode unsupported in new[] { ConnectionMode.Adb, ConnectionMode.AdbUnauthorized,
+            ConnectionMode.AdbOffline, ConnectionMode.FastbootUnknown })
+            FailWith(() => ops.FlashCustomImage(new DeviceStatus { Serial = "PHONE1", Mode = unsupported }, "boot", image, null),
+                "需要 Bootloader Fastboot 或 fastbootd");
         Need(locked.Calls.Count == 0, "无效输入或模式不应触发设备命令");
+
+        // fastbootd 同样可以单刷：先按原序列号复核仍处于 fastbootd，再写入一次，不切槽、不擦除、不重启。
+        var fastbootdFake = new Fake { Userspace = true };
+        var fastbootd = new DeviceStatus { Serial = "PHONE1", Mode = ConnectionMode.Fastbootd };
+        fastbootdFake.Operations().FlashCustomImage(fastbootd, "boot", image, null);
+        Need(fastbootdFake.ImageCalls.Single().SequenceEqual(new[] { "-s", "PHONE1", "flash", "boot", image }),
+            "fastbootd 下分区名或镜像路径参数错误");
+        Need(fastbootdFake.Calls.SequenceEqual(new[] { "fastboot devices", "fastboot -s PHONE1 getvar is-userspace",
+            "fastboot -s PHONE1 flash boot " + image }), "fastbootd 下不应执行额外命令：" + string.Join(" | ", fastbootdFake.Calls));
+
+        // 目标从 fastbootd 回到 Bootloader 后模式复核失败，不得按旧模式写入。
+        var modeChanged = new Fake();
+        FailWith(() => modeChanged.Operations().FlashCustomImage(fastbootd, "boot", image, null), "原目标已断开");
+        Need(modeChanged.Calls.SequenceEqual(new[] { "fastboot devices", "fastboot -s PHONE1 getvar is-userspace" })
+            && modeChanged.ImageCalls.Count == 0, "模式改变后仍写入或切换设备");
 
         locked.Fastboot = "PHONE2 fastboot\n";
         FailWith(() => ops.FlashCustomImage(Target, "boot", image, null), "原目标已断开");
@@ -350,6 +463,57 @@ internal static class DesktopTest
         var failed = new Fake { Fail = "fastboot -s PHONE1 flash boot " + image };
         FailWith(() => failed.Operations().FlashCustomImage(Target, "boot", image, null), "刷入 boot失败");
         Need(failed.Calls.Count == 3 && failed.ImageCalls.Count == 1, "刷写失败后不应执行其它操作");
+    }
+
+    private static void CustomFlashUi(string directory)
+    {
+        string image = Path.Combine(directory, "另一个 名字.bin");
+        File.WriteAllText(image, "模拟镜像");
+        var fake = new Fake { Adb = "", Fastboot = "PHONE1 fastboot\n", After = "PHONE1 fastboot\n", Userspace = true };
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        var window = new FlashDesktop(fake.Operations()) { ShowActivated = false, ShowInTaskbar = false };
+        window.Loaded += delegate { UiField<DispatcherTimer>(window, "deviceTimer").Stop(); };
+        try
+        {
+            window.Show();
+            ClickUi(UiField<Button[]>(window, "navigation")[3]);
+            var picker = UiField<ComboBox>(window, "devicePicker");
+            var detect = UiField<Button>(window, "detectConnection");
+            var button = UiField<Button>(window, "customFlashButton");
+            var banner = UiField<TextBlock>(window, "customTargetText");
+            var log = UiField<TextBox>(window, "logBox");
+            WaitUi(() => detect.IsEnabled && picker.SelectedIndex == 0, "初始 fastbootd 设备未选中");
+            Need(picker.Text == "PHONE1 · fastbootd", "未识别 fastbootd：" + picker.Text);
+            UiField<TextBox>(window, "customImagePath").Text = image;
+            var partition = UiField<ComboBox>(window, "customPartition");
+            partition.ApplyTemplate();
+            ((TextBox)partition.Template.FindName("PART_EditableTextBox", partition)).Text = "boot";
+            Need(button.IsEnabled && banner.Text == "目标：PHONE1 · fastbootd",
+                "fastbootd 下自定义刷入未启用：" + button.IsEnabled + " / " + banner.Text + " / 分区=" + partition.Text +
+                " / 路径=" + UiField<TextBox>(window, "customImagePath").Text);
+
+            ConfirmReboot(window, button, true);
+            WaitUi(() => detect.IsEnabled && log.Text.Contains("已刷入 boot"), "fastbootd 下自定义刷入未完成");
+            Need(fake.ImageCalls.Count == 1 && fake.ImageCalls[0].SequenceEqual(new[] { "-s", "PHONE1", "flash", "boot", image }),
+                "fastbootd 刷入命令错误");
+            Need(!fake.Calls.Any(c => c.Contains("--set-active") || c.Contains(" erase ") || c.EndsWith(" reboot")),
+                "自定义刷入不应切槽、擦除或重启");
+
+            fake.Userspace = false;
+            ProbeUi(window, detect);
+            Need(picker.Text == "PHONE1 · Fastboot" && button.IsEnabled && banner.Text == "目标：PHONE1 · Fastboot",
+                "Bootloader Fastboot 下自定义刷入未启用");
+            ConfirmReboot(window, button, true);
+            WaitUi(() => detect.IsEnabled && fake.ImageCalls.Count == 2 && log.Text.Contains("已刷入 boot"),
+                "Bootloader Fastboot 下自定义刷入未完成");
+
+            fake.Adb = "List of devices attached\nADB1 device\n";
+            fake.Fastboot = "";
+            ProbeUi(window, detect);
+            Need(!button.IsEnabled && banner.Text == "未选择 Fastboot / fastbootd 设备" && fake.ImageCalls.Count == 2,
+                "非 Fastboot 设备不应允许自定义刷入");
+        }
+        finally { window.Close(); app.Shutdown(); }
     }
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
@@ -567,6 +731,9 @@ internal static class DesktopTest
                 case "reboot-ui-follow": case "reboot-ui-failure": case "reboot-ui-manual":
                 case "reboot-ui-same-mode": case "reboot-ui-expired": RebootUi(args[0]); break;
                 case "custom-image": CustomImage(args[1]); break;
+                case "custom-image-ui": CustomFlashUi(args[1]); break;
+                case "flash-all-fastbootd": FlashAllFastbootd(args[1]); break;
+                case "flash-mode-ui": FlashModeUi(args[1]); break;
                 case "windows-session": WindowsSession(); break;
                 default: return 2;
             }
@@ -658,6 +825,15 @@ class DesktopTests(unittest.TestCase):
 
     def test_custom_image_keeps_partition_and_path_separate(self):
         self.exercise('custom-image')
+
+    def test_custom_image_ui_allows_fastboot_and_fastbootd(self):
+        self.exercise('custom-image-ui')
+
+    def test_flash_all_in_fastbootd_sequence(self):
+        self.exercise('flash-all-fastbootd')
+
+    def test_flash_mode_ui_selects_all_in_fastbootd(self):
+        self.exercise('flash-mode-ui')
 
     def test_windows_session_helpers(self):
         self.exercise('windows-session')

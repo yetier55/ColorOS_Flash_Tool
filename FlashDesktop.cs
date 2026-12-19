@@ -51,7 +51,7 @@ internal sealed class FlashDesktop : Window
     private static readonly Brush White = Brushes.White;
     private static readonly ResourceDictionary Theme = LoadTheme();
 
-    internal const string ReleaseVersion = "4.3.0";
+    internal const string ReleaseVersion = "5.0.0";
     private const int LogLimit = 160000;
     private const int RebootFollowSeconds = 60;
 
@@ -65,12 +65,13 @@ internal sealed class FlashDesktop : Window
     private readonly StringBuilder pendingLog = new StringBuilder();
     private bool logPosted;
 
-    private TextBlock activityText, deviceText, probeWarning, planText, rebootText, customTargetText;
+    private TextBlock activityText, deviceText, probeWarning, planText, rebootText, customTargetText, flashModeHint;
     private Border activityBadge, deviceStatusPill, probeWarningCard, rebootTargetBanner, customTargetBanner;
     private Ellipse activityDot;
     private TextBox logBox, folderPath, flashPayloadPath, flashOutputPath, unpackPayloadPath, unpackOutputPath, customImagePath;
     private Button copyLog, preflightButton, keepButton, wipeButton, unpackButton, setupAdb, detectConnection, customFlashButton;
     private ComboBox devicePicker, customPartition;
+    private RadioButton standardFlashMode, allFastbootdFlashMode;
     private ListView planList;
     private StackPanel folderFields, payloadFields;
     private ScrollViewer mainScroll;
@@ -409,6 +410,45 @@ internal sealed class FlashDesktop : Window
         ScrollViewer.SetHorizontalScrollBarVisibility(planList, ScrollBarVisibility.Auto);
         planStack.Children.Add(planList);
 
+        var modeCaption = Text("刷写模式", 12, SecondaryInk);
+        modeCaption.FontWeight = FontWeights.Medium;
+        modeCaption.Margin = new Thickness(0, 0, 0, 6);
+        planStack.Children.Add(modeCaption);
+        var modeTrack = new Border
+        {
+            Background = Paint(0xEEF2F6),
+            BorderBrush = Line,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(4),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 0, 0, 7)
+        };
+        var modeOptions = new WrapPanel();
+        standardFlashMode = new RadioButton
+        {
+            Content = "标准（现有流程）", GroupName = "刷写模式", IsChecked = true,
+            Style = (Style)Theme["SegmentedRadioStyle"], Margin = new Thickness(0, 0, 4, 0)
+        };
+        allFastbootdFlashMode = new RadioButton
+        {
+            Content = "全部在 fastbootd", GroupName = "刷写模式",
+            Style = (Style)Theme["SegmentedRadioStyle"]
+        };
+        AutomationProperties.SetName(standardFlashMode, "标准刷写模式");
+        AutomationProperties.SetName(allFastbootdFlashMode, "全部在 fastbootd 刷入");
+        modeOptions.Children.Add(standardFlashMode);
+        modeOptions.Children.Add(allFastbootdFlashMode);
+        modeTrack.Child = modeOptions;
+        planStack.Children.Add(modeTrack);
+        flashModeHint = Text("", 11.5, Muted);
+        flashModeHint.TextWrapping = TextWrapping.Wrap;
+        flashModeHint.Margin = new Thickness(0, 0, 0, 10);
+        planStack.Children.Add(flashModeHint);
+        standardFlashMode.Checked += delegate { UpdateFlashModeHint(); };
+        allFastbootdFlashMode.Checked += delegate { UpdateFlashModeHint(); };
+        UpdateFlashModeHint();
+
         var actions = new WrapPanel { Margin = new Thickness(0, 2, 0, 6) };
         keepButton = MakeButton("保留数据刷入", "\uE896");
         keepButton.Margin = new Thickness(0, 0, 10, 6);
@@ -423,7 +463,7 @@ internal sealed class FlashDesktop : Window
         actions.Children.Add(wipeButton);
         planStack.Children.Add(actions);
 
-        AddNote(planStack, "刷入起始模式：Bootloader Fastboot。请确认镜像与机型匹配，并先备份。", Amber);
+        AddNote(planStack, "刷入起始模式始终为 Bootloader Fastboot；「全部在 fastbootd」会在进入 fastbootd 后执行全部刷写。请确认镜像与机型匹配，并先备份。", Amber);
         planCard.Child = planStack;
         page.Children.Add(planCard);
 
@@ -556,9 +596,9 @@ internal sealed class FlashDesktop : Window
 
     private StackPanel BuildCustomFlashPage()
     {
-        var page = Page("刷入自定义镜像", "向处于 Bootloader Fastboot 模式的设备单独写入指定分区镜像（不自动切槽、不擦除数据、不自动重启）。");
+        var page = Page("刷入自定义镜像", "向处于 Bootloader Fastboot 或 fastbootd 模式的设备单独写入指定分区镜像（不自动切槽、不擦除数据、不自动重启）。");
 
-        customTargetText = Text("未选择 Bootloader Fastboot 设备", 12.5, Muted);
+        customTargetText = Text("未选择 Fastboot / fastbootd 设备", 12.5, Muted);
         customTargetText.FontWeight = FontWeights.SemiBold;
         customTargetText.TextWrapping = TextWrapping.Wrap;
         customTargetBanner = MakeTargetBanner("\uE898", customTargetText);
@@ -794,6 +834,14 @@ internal sealed class FlashDesktop : Window
         planList.Visibility = Visibility.Visible;
     }
 
+    private void UpdateFlashModeHint()
+    {
+        if (flashModeHint == null) return;
+        flashModeHint.Text = allFastbootdFlashMode.IsChecked == true
+            ? "先进入 fastbootd，再在其中设置活动槽、刷入全部分区、清除数据并重启。"
+            : "引导阶段在 Bootloader Fastboot 刷入，其余步骤在 fastbootd 执行。";
+    }
+
     private static string PlanSummary(FlashPlan value)
     {
         string[] groups = { "引导阶段", "必需", "可选", "杂项" };
@@ -845,25 +893,27 @@ internal sealed class FlashDesktop : Window
         DeviceStatus target = CurrentTarget();
         FlashPlan checkedPlan = plan;
         if (working || confirming || !deviceFresh || !IsBootloader(target) || checkedPlan == null) return;
+        bool allInFastbootd = allFastbootdFlashMode.IsChecked == true;
         string title = wipe ? "清除数据刷入" : "保留数据刷入";
+        string mode = allInFastbootd ? "全部在 fastbootd" : "标准（引导阶段在 Bootloader Fastboot）";
         string parts = string.Join("、", checkedPlan.Images.Take(8).Select(image => image.Part));
         if (checkedPlan.Images.Count > 8) parts += " 等 " + checkedPlan.Images.Count + " 个分区";
-        string detail = "设备：" + Describe(target) + "\n镜像目录：" + checkedPlan.Directory + "\n" +
+        string detail = "设备：" + Describe(target) + "\n刷写模式：" + mode + "\n镜像目录：" + checkedPlan.Directory + "\n" +
             PlanSummary(checkedPlan) + "\n分区：" + parts + "\n\n" +
             (wipe ? "此模式会清除设备数据。请确认备份和机型匹配。" : "此模式不主动清除数据，但不保证数据完整。请确认备份和机型匹配。");
         if (!Confirm(title + "？", detail, "继续", wipe)) return;
         if (wipe && !Confirm("再次确认清除数据", "设备：" + Describe(target) + "\n\n设备数据将被清除，且无法通过本工具恢复。",
             "清除并刷入", true)) return;
         if (!object.ReferenceEquals(plan, checkedPlan)) return;
-        RunOperation(title + " → " + Describe(target), target,
-            delegate { operations.Flash(target, checkedPlan, wipe, WriteLog); },
+        RunOperation(title + " → " + Describe(target) + (allInFastbootd ? " · 全部在 fastbootd" : ""), target,
+            delegate { operations.Flash(target, checkedPlan, wipe, allInFastbootd, WriteLog); },
             delegate { return "刷入流程已完成；未验证设备是否开机。"; });
     }
 
     private void StartCustomFlash()
     {
         DeviceStatus target = CurrentTarget();
-        if (!customFlashButton.IsEnabled || !IsBootloader(target)) return;
+        if (!customFlashButton.IsEnabled || !IsFastboot(target)) return;
         FlashImage image;
         try { image = FlashOperations.ReadCustomImage(customPartition.Text, Input(customImagePath)); }
         catch (Exception ex)
@@ -1077,11 +1127,12 @@ internal sealed class FlashDesktop : Window
         // 忙时锁定输入，日志和导航仍可操作。
         pages[0].IsEnabled = pages[1].IsEnabled = pages[3].IsEnabled = available;
         bool bootloaderReady = deviceFresh && IsBootloader(target);
+        bool customFastbootReady = deviceFresh && IsFastboot(target);
         keepButton.IsEnabled = wipeButton.IsEnabled = available && bootloaderReady && plan != null;
-        customFlashButton.IsEnabled = available && bootloaderReady && !string.IsNullOrWhiteSpace(customPartition.Text) &&
+        customFlashButton.IsEnabled = available && customFastbootReady && !string.IsNullOrWhiteSpace(customPartition.Text) &&
             Input(customImagePath).Length > 0;
-        customTargetText.Text = bootloaderReady ? "目标：" + Describe(target) : "未选择 Bootloader Fastboot 设备";
-        StyleBanner(customTargetBanner, customTargetText, bootloaderReady);
+        customTargetText.Text = customFastbootReady ? "目标：" + Describe(target) : "未选择 Fastboot / fastbootd 设备";
+        StyleBanner(customTargetBanner, customTargetText, customFastbootReady);
 
         foreach (KeyValuePair<Button, bool> option in rebootButtons)
             option.Key.IsEnabled = available && deviceFresh && (option.Value ? IsAdb(target) : IsFastboot(target));

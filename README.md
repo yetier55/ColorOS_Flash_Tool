@@ -1,4 +1,4 @@
-# 欧加真刷机工具 V4
+# 欧加真刷机工具 V5
 
 **ColorOS / realme UI 固件刷机工具 · Windows 单文件图形界面**
 
@@ -27,9 +27,9 @@ OPPO · 一加（OnePlus）· realme —— 圈内合称「欧加真」。
 
 | 功能 | 说明 |
 | --- | --- |
-| **整包刷入** | 从镜像文件夹或 `payload.bin` 生成固定清单，按「引导阶段 → fastbootd → 动态分区重建」顺序刷入，支持保留数据 / 清除数据两种方式 |
+| **整包刷入** | 从镜像文件夹或 `payload.bin` 生成固定清单，按「引导阶段 → fastbootd → 动态分区重建」顺序刷入，支持保留数据 / 清除数据两种方式；刷写模式可选「标准」或「全部在 fastbootd」 |
 | **解包** | `payload.bin` → 镜像文件，带 payload 校验，只产生文件，不操作手机 |
-| **单镜像刷入** | 指定分区名 + `.img`，向选定分区写入一次（`init_boot` / `recovery` / `boot` 为快捷项，可手输替换） |
+| **单镜像刷入** | 指定分区名 + `.img`，向选定分区写入一次；Bootloader Fastboot 与 fastbootd 下均可刷入（`init_boot` / `recovery` / `boot` 为快捷项，可手输替换） |
 | **重启** | ADB 与 Fastboot / fastbootd 下均可进入 fastbootd、Bootloader、Recovery 或重启到系统 |
 | **设备管理** | 自动探测 ADB / Fastboot，区分「ADB 未授权」「ADB 离线」「Fastboot」「fastbootd」；单设备自动选中，多设备必须手选 |
 | **实时日志** | 命令输出逐行进入日志面板，支持复制全部或选中内容 |
@@ -37,7 +37,7 @@ OPPO · 一加（OnePlus）· realme —— 圈内合称「欧加真」。
 
 ### 刷入顺序
 
-整包刷入只允许从 **Bootloader Fastboot** 开始，步骤如下（与 `FlashOperations.cs` 的 `Flash` 一致）：
+整包刷入只允许从 **Bootloader Fastboot** 开始，默认「标准」步骤如下（与 `FlashOperations.cs` 的 `Flash` 一致）：
 
 1. `--set-active=a`
 2. 刷入**引导阶段**镜像：`modem`、`vbmeta`、`vbmeta_system`、`vbmeta_vendor`（`vbmeta*` 自动附带 `--disable-verity --disable-verification`）
@@ -48,13 +48,15 @@ OPPO · 一加（OnePlus）· realme —— 圈内合称「欧加真」。
 7. 选择「清除数据刷入」时，擦除 `cache`、`userdata`、`metadata`
 8. `reboot`
 
+刷机页的「刷写模式」为二选一，默认「标准（现有流程）」即上述步骤。选择「全部在 fastbootd」时，起始仍必须是 **Bootloader Fastboot**，但只向它发出 `reboot fastboot`；进入 fastbootd 后才执行 `--set-active=a`、刷入引导阶段 / 杂项 / 动态分区，以及之后的设活动槽、（可选）清数据和 `reboot`。两种模式的镜像范围与刷入顺序相同，确认弹窗会标明所选模式；切换模式不需要重新预检。
+
 必需镜像共 19 个：`modem`、`vbmeta`、`vbmeta_system`、`vbmeta_vendor`，以及 `my_bigball`、`my_carrier`、`my_engineering`、`my_heytap`、`my_manifest`、`my_product`、`my_region`、`my_stock`、`odm`、`product`、`system`、`system_dlkm`、`system_ext`、`vendor`、`vendor_dlkm`。缺任意一个，预检直接报错，不会开始刷机。
 
 `my_preload`、`my_company` 存在时归入可选；`frp`、`cache`、`userdata`、`metadata`（含 `_a` / `_b` 变体）会被自动排除，不参与刷入。
 
 ## 下载与运行
 
-从 [v4.3.0 发布页](https://github.com/yetier55/ColorOS_Flash_Tool/releases/tag/v4.3.0) 下载 `ColorOS_Flash_Tool_v4.3.0.exe`，双击运行。
+从 [v5.0.0 发布页](https://github.com/yetier55/ColorOS_Flash_Tool/releases/tag/v5.0.0) 下载 `ColorOS_Flash_Tool_v5.0.0.exe`，双击运行。
 
 - **系统要求**：Windows 10 / 11 x64（系统自带的 .NET Framework 4.x 即可，无需额外安装）
 - **无需安装**：单个 EXE，可放在任意目录，包括含中文和空格的路径
@@ -77,10 +79,13 @@ OPPO · 一加（OnePlus）· realme —— 圈内合称「欧加真」。
    - **payload.bin**：填写 `payload.bin` 路径与一个**空的**解包输出目录
 2. 点「预检」（选择 payload 时为「解包并预检」）。预检只读文件、不碰手机，通过后清单固定
 3. 手机进入 **Bootloader Fastboot**，在右栏选中目标设备
-4. 点「保留数据刷入」或「清除数据刷入」（后者需要二次确认）
-5. 看右侧实时日志；任何一步失败会立即停止，已完成的操作不会回滚
+4. 在「刷写模式」选择：
+   - **标准（现有流程）**：默认，引导阶段在 Bootloader Fastboot 刷入，其余在 fastbootd 执行
+   - **全部在 fastbootd**：在 Bootloader Fastboot 只发出进入 fastbootd 的 `reboot fastboot`，进入后设置活动槽、刷入全部分区、清除数据与重启都在 fastbootd 执行
+5. 点「保留数据刷入」或「清除数据刷入」（后者需要二次确认）
+6. 看右侧实时日志；任何一步失败会立即停止，已完成的操作不会回滚
 
-> 刷入起始模式是 Bootloader Fastboot，不是 fastbootd。若手机当前在系统里，请先在「重启」页进入 Bootloader。
+> 两种刷写模式的起始都必须是 Bootloader Fastboot，不是 fastbootd。若手机当前在系统里，请先在「重启」页进入 Bootloader。
 
 ### 解包
 
@@ -90,7 +95,7 @@ OPPO · 一加（OnePlus）· realme —— 圈内合称「欧加真」。
 
 ### 单镜像刷入
 
-左栏选「镜像刷入」：填写分区名（或从 `init_boot` / `recovery` / `boot` 快捷项选择后改写）、选择 `.img` 文件，确认后向该分区写入一次。不切槽、不擦除、不重启。
+左栏选「镜像刷入」：手机处于 Bootloader Fastboot 或 fastbootd 均可。填写分区名（或从 `init_boot` / `recovery` / `boot` 快捷项选择后改写）、选择 `.img` 文件，确认后向该分区写入一次。不切槽、不擦除、不重启。
 
 ### 重启
 
@@ -175,6 +180,6 @@ python -B tests/test_desktop.py --exe "$candidate"
 
 ### English
 
-**ColorOS Flash Tool V4** — a single-file Windows GUI for flashing OPPO / OnePlus / realme (ColorOS / realme UI) firmware. It bundles `adb`, `fastboot` and a `payload.bin` extractor, builds a fixed partition plan from an image folder or `payload.bin`, and flashes in a conservative, device-locked order: bootloader-stage images → fastbootd → dynamic partition rebuild. Also unpacks payloads, flashes a single image, and reboots into fastbootd / bootloader / recovery / system.
+**ColorOS Flash Tool V5** — a single-file Windows GUI for flashing OPPO / OnePlus / realme (ColorOS / realme UI) firmware. It bundles `adb`, `fastboot` and a `payload.bin` extractor, builds a fixed partition plan from an image folder or `payload.bin`, and flashes in a conservative, device-locked order: bootloader-stage images → fastbootd → dynamic partition rebuild. The full-flash mode can be set to standard or all-in-fastbootd; a single custom image can be flashed from either Bootloader Fastboot or fastbootd. Also unpacks payloads and reboots into fastbootd / bootloader / recovery / system.
 
 Windows 10/11 x64 only. No installation, no configuration written to disk, bundled tools verified by SHA-256 and cleaned up on exit. Build from source with Python 3 + .NET Framework `csc`. Licensed under MIT. Flash at your own risk — always back up first.
