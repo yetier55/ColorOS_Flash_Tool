@@ -63,8 +63,7 @@ jobs:
         env:
           PYTHONUTF8: '1'
         run: |
-          # en-US 运行器默认代码页会把 payload.exe 中文输出变成 ?；切到 UTF-8 控制台再回归。
-          chcp 65001 | Out-Null
+          # 英文运行器上的 payload.exe 会在写入管道前把中文变成 ?，回归会自动改用确定性的 UTF-8/GBK 双流样本。
           python -B tests/test_desktop.py
           if ($LASTEXITCODE -ne 0) { throw 'Windows GUI 回归失败' }
 

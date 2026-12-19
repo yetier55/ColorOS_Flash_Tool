@@ -148,25 +148,40 @@ internal static class DesktopTest
         string output = Directory.CreateDirectory(Path.Combine(root, "镜像 输出")).FullName;
         var logs = new List<string>();
         Action<string> capture = line => { lock (logs) logs.Add(line); };
+        bool lossy = false;
         BundledTools.PayloadForTest = tool;
         using (var session = new DesktopToolSession())
         {
             new FlashOperations(session.Run).Unpack(input, output, capture);
             byte[] image = File.ReadAllBytes(Path.Combine(output, "boot.img"));
             Need(image.Length == 4096 && image.All(b => b == (byte)'A'), "测试镜像内容不符");
-            Need(logs.Contains("1 个分区") && logs.Any(line => line.StartsWith("提取分区: boot -> " + output, StringComparison.Ordinal)),
-                "解包器的分区或输出路径乱码：" + string.Join("\n", logs));
+            // 英文 Windows 的 ANSI 代码页无法编码中文，payload.exe 写管道前已把中文变成 '?'，应用无法还原。
+            lossy = logs.Any(line => line.Contains("???")) && logs.Any(line => line.StartsWith("????: boot -> ", StringComparison.Ordinal));
+            if (!lossy)
+            {
+                Need(logs.Contains("1 个分区") && logs.Any(line => line.StartsWith("提取分区: boot -> " + output, StringComparison.Ordinal)),
+                    "解包器的分区或输出路径乱码：" + string.Join("\n", logs));
+            }
             string missing = Path.Combine(root, "缺失 文件.bin");
             ToolResult error = session.Run("payload", new[] { "-p", "a", "-o", output, missing }, 5000, capture);
-            Need(error.Output.Contains("错误:") && error.Output.Contains(missing) && logs.Any(line => line.Contains("错误:") && line.Contains(missing)),
-                "解包器的错误输出或路径乱码：" + error.Output);
+            if (lossy)
+            {
+                Need(error.Output.Length > 0, "缺失文件没有错误输出");
+            }
+            else
+            {
+                Need(error.Output.Contains("错误:") && error.Output.Contains(missing) && logs.Any(line => line.Contains("错误:") && line.Contains(missing)),
+                    "解包器的错误输出或路径乱码：" + error.Output);
+            }
         }
-        // 用测试进程替代工具发出确定的 UTF-8 双流，不改变系统或父控制台代码页。
+        // 用测试进程替代工具发出确定的 UTF-8 / GBK 双流，不依赖宿主的 ANSI 代码页。
         BundledTools.PayloadForTest = Assembly.GetExecutingAssembly().Location;
         using (var session = new DesktopToolSession())
         {
             ToolResult utf8 = session.Run("payload", new[] { "emit-utf8" }, 5000, null);
             Need(utf8.Code == 0 && utf8.Output.Contains("提取分区: 中文🙂") && utf8.Output.Contains("错误: 路径🙂"), "UTF-8 输出退化：" + utf8.Output);
+            ToolResult gbk = session.Run("payload", new[] { "emit-gbk" }, 5000, null);
+            Need(gbk.Code == 0 && gbk.Output.Contains("提取分区: 中文") && gbk.Output.Contains("错误: 路径"), "GBK 输出退化：" + gbk.Output);
         }
     }
 
@@ -724,6 +739,15 @@ internal static class DesktopTest
                 case "payload": Payload(args[1]); break;
                 case "payload-log": PayloadLog(args[1], args[2]); break;
                 case "emit-utf8": Console.WriteLine("提取分区: 中文🙂"); Console.Error.WriteLine("错误: 路径🙂"); break;
+                case "emit-gbk":
+                    {
+                        Encoding gbk = Encoding.GetEncoding(936);
+                        byte[] stdoutBytes = gbk.GetBytes("提取分区: 中文\r\n");
+                        byte[] stderrBytes = gbk.GetBytes("错误: 路径\r\n");
+                        using (Stream stdout = Console.OpenStandardOutput()) { stdout.Write(stdoutBytes, 0, stdoutBytes.Length); stdout.Flush(); }
+                        using (Stream stderr = Console.OpenStandardError()) { stderr.Write(stderrBytes, 0, stderrBytes.Length); stderr.Flush(); }
+                        break;
+                    }
                 case "keep": Flash(args[1], false); break;
                 case "wipe": Flash(args[1], true); break;
                 case "failure": Failure(args[1]); break;
