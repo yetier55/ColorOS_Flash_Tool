@@ -60,7 +60,11 @@ jobs:
 
       - name: 运行 Windows GUI 回归
         shell: pwsh
+        env:
+          PYTHONUTF8: '1'
         run: |
+          # en-US 运行器默认代码页会把 payload.exe 中文输出变成 ?；切到 UTF-8 控制台再回归。
+          chcp 65001 | Out-Null
           python -B tests/test_desktop.py
           if ($LASTEXITCODE -ne 0) { throw 'Windows GUI 回归失败' }
 

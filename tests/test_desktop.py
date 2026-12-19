@@ -714,6 +714,9 @@ internal static class DesktopTest
         Console.OutputEncoding = new UTF8Encoding(false);
         try
         {
+            // Python 在部分 Windows 环境传入 8.3 短路径（如 RUNNER~1）；产品代码会 Path.GetFullPath 规范化为长路径。
+            // 测试输入先同样规范化，避免把短/长路径形式差异误判为刷写命令或清单错误。
+            if (args.Length > 1) args[1] = Path.GetFullPath(args[1]);
             switch (args[0])
             {
                 case "plan": Plan(args[1]); break;
